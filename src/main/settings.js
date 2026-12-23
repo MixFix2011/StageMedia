@@ -8,6 +8,8 @@ const DEFAULTS = {
 	outputFullscreen: true,
 	fit: 'contain',             // contain | cover
 	fadeMs: 300,
+	videoFadeMs: 1500,          // затухание/появление картинки видео, мс (0 = выкл)
+	videoAudioFadeMs: 1500,     // нарастание/затухание звука видео, мс (0 = выкл)
 	showName: false,
 	keepAwake: true,
 	muted: false,

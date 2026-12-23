@@ -66,7 +66,15 @@
 					<input type="text" id="expSearch" placeholder="Поиск в папке..."
 						style="flex:1; min-width:100px; background:var(--panel2); border:1px solid var(--line); color:white; border-radius:8px; padding:0 10px;">
 					<input id="search" type="search" placeholder="Поиск по очереди…">
-					<button id="btnView" title="Список / сетка">▦</button>
+					<select id="queueSort" title="Порядок файлов в очереди">
+						<option value="manual">Вручную</option>
+						<option value="explorer">Как в Проводнике</option>
+						<option value="name-desc">Имя ↓</option>
+						<option value="type-asc">Тип ↑</option>
+						<option value="type-desc">Тип ↓</option>
+						<option value="size-asc">Размер ↑</option>
+						<option value="size-desc">Размер ↓</option>
+					</select>
 					<button id="btnClear">Очистить</button>
 				</div>
 				<div id="queue" class="list"></div>

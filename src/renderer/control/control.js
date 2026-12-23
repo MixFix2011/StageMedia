@@ -18,6 +18,8 @@
 		['muted', 'check', 'Выключить звук'],
 		['volume', 'range', 'Громкость, %', 0, 100, 1],
 		['loopVideo', 'check', 'Зациклить видео'],
+		['videoFadeMs', 'range', 'Затухание картинки видео (вход/выход), мс (0 = выкл)', 0, 5000, 100],
+		['videoAudioFadeMs', 'range', 'Плавное нарастание/затухание звука видео, мс (0 = выкл)', 0, 5000, 100],
 		['h', 'Показ'],
 		['previewPlayVideo', 'check', 'Проигрывать видео в превью (нагрузка на ПК)'],
 		['autoAdvance', 'check', 'Автопереход (слайд-шоу)'],
@@ -40,7 +42,9 @@
 	let collapsedDirs = new Set();
 	let S = {}, items = [], curId = null, selId = null, blackOn = true, outInfo = null;
 	let autoTimer = null, autoPaused = false, lastGoodId = null, errStreak = 0, lastDir = 1;
-	let view = 'list', vs = { t: 0, d: 0, paused: true }, rebinding = null, previewFor = null;
+	let vs = { t: 0, d: 0, paused: true }, rebinding = null, previewFor = null;
+	let queueSort = localStorage.getItem('queueSortMode') || 'manual';
+	const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
 	let modalEl = null, confirmOpen = false, noticeT = null, dragId = null;
 	const thumbs = new Map();
 	function updateVolumeUI() {
@@ -71,9 +75,14 @@
 		return map[c] || String(c).replace(/^(Key|Digit)/, '');
 	};
 	const outOpts = () => ({
-		fit: S.fit, fadeMs: S.fadeMs, muted: S.muted, volume: S.volume / 100,
+		fit: S.fit,
+		fadeMs: S.fadeMs,
+		muted: S.muted,
+		volume: S.volume / 100,
 		loopVideo: S.loopVideo,
-		bgType: S.bgType, bgColor: S.bgColor, bgImage: S.bgImage // <--- Новые поля
+		showName: S.showName,
+		videoFadeMs: S.videoFadeMs,
+		videoAudioFadeMs: S.videoAudioFadeMs
 	});
 	const persist = () => api.saveQueue({ items: items.map(({ error, ...r }) => r), curId: curId || selId });
 	const getThumb = (it, size) => { const k = it.id + size; if (!thumbs.has(k)) thumbs.set(k, api.thumb(it.path, size).catch(() => null)); return thumbs.get(k); };
@@ -90,6 +99,7 @@
 		if (!list || list.length === 0) return;
 		items.push(...list);
 		if (!selId) selId = items[0].id;
+		applyQueueSort();
 		persist(); renderQueue(); updateNow();
 		notice('Добавлено файлов: ' + list.length, 'ok');
 	}
@@ -123,8 +133,43 @@
 		if (u) en.target.querySelector('img').src = u;
 	}), { root: $('#queue'), rootMargin: '300px' });
 
+	function sortQueue() {
+		if (queueSort === 'manual') return;
+
+		const desc = queueSort.endsWith('-desc');
+		const cmpName = (a, b) => collator.compare(a.name || '', b.name || '');
+		const cmpDir = (a, b) => collator.compare(a.dir || '', b.dir || '');
+		const extOf = it => {
+			if (it.ext) return String(it.ext).toLowerCase();
+			const m = String(it.name || '').match(/\.[^.]+$/);
+			return m ? m[0].toLowerCase() : '';
+		};
+		const cmpType = (a, b) => collator.compare(extOf(a), extOf(b)) || cmpName(a, b);
+		const cmpSize = (a, b) => (a.size || 0) - (b.size || 0);
+
+		let cmpFile;
+		switch (queueSort) {
+			case 'name-desc': cmpFile = (a, b) => cmpName(b, a); break;
+			case 'type-asc': cmpFile = cmpType; break;
+			case 'type-desc': cmpFile = (a, b) => cmpType(b, a); break;
+			case 'size-asc': cmpFile = cmpSize; break;
+			case 'size-desc': cmpFile = (a, b) => cmpSize(b, a); break;
+			case 'explorer':
+			default: cmpFile = cmpName; break;
+		}
+
+		const cmpDirFinal = desc ? (a, b) => cmpDir(b, a) : cmpDir;
+		items.sort((a, b) => cmpDirFinal(a, b) || cmpFile(a, b));
+	}
+
+	function applyQueueSort() {
+		if (queueSort === 'manual') return;
+		sortQueue();
+		lastQueueIndex = -1;
+	}
+
 	function renderQueue() {
-		const q = $('#queue'); q.className = view; q.replaceChildren();
+		const q = $('#queue'); q.className = 'list'; q.replaceChildren();
 		const frag = document.createDocumentFragment();
 
 		const groups = new Map();
@@ -386,19 +431,22 @@
 				break;
 			case 'time':
 				if (ev.id === curId) {
-					vs = { t: ev.t, d: ev.d, paused: ev.paused };
-					updateProgress();
-					updateNow(true);
+					if (!isDragging) {
+						vs = { t: ev.t, d: ev.d, paused: ev.paused };
+						updateProgress();
+						updateNow(true);
 
-					const vid = $('#prevVid');
-					// Синхронизируем только если настройка включена и видео отображается
-					if (S.previewPlayVideo && vid && vid.style.display !== 'none') {
-						if (Math.abs(vid.currentTime - ev.t) > 0.5) vid.currentTime = ev.t;
-						if (ev.paused && !vid.paused) vid.pause();
-						if (!ev.paused && vid.paused) vid.play().catch(() => { });
+						const vid = $('#prevVid');
+						if (S.previewPlayVideo && vid && vid.style.display !== 'none') {
+							if (Math.abs(vid.currentTime - ev.t) > 0.5) vid.currentTime = ev.t;
+							if (ev.paused && !vid.paused) vid.pause();
+							if (!ev.paused && vid.paused) vid.play().catch(() => { });
+						}
+					} else {
+						vs.d = ev.d || vs.d;
+						vs.paused = ev.paused;
 					}
 				}
-				break;
 				break;
 			case 'ended':
 				if (ev.id !== curId) break;
@@ -846,53 +894,56 @@
 		$('#floatingDeleteBtn').style.display = 'none';
 		persist(); renderQueue(); updateNow();
 	};
-	$('#btnView').onclick = () => { view = view === 'list' ? 'grid' : 'list'; renderQueue(); };
 	$('#search').oninput = applyFilter;
 	$('#btnBg').onclick = openBgSettings;
 	$('#btnCloseBg').onclick = closeModal;
 
 	// --- Перемотка видео ---
+	// --- Перемотка видео ---
 	let isDragging = false;
+	let seekTimer = null;
 	const progressBar = $('#progress');
 
 	if (progressBar) {
-		progressBar.style.cursor = 'pointer'; // Меняем курсор на палец
+		progressBar.style.cursor = 'pointer';
+
+		const sendSeek = (time) => {
+			if (seekTimer) clearTimeout(seekTimer);
+			seekTimer = setTimeout(() => {
+				seekTimer = null;
+				api.out({ type: 'seek', time });
+			}, 40);
+		};
 
 		const seekToEvent = (e) => {
-			// Если сейчас показывается фото, полоса пустая, перематывать нечего
 			if (!vs.d) return;
-
 			const rect = progressBar.getBoundingClientRect();
 			let percent = (e.clientX - rect.left) / rect.width;
-
-			// Ограничиваем от 0 до 1 (чтобы не улететь за пределы)
 			percent = Math.max(0, Math.min(1, percent));
 			const time = percent * vs.d;
 
-			// Мгновенно обновляем цифры и полоску на экране управления
 			vs.t = time;
 			$('#bar').style.width = (percent * 100) + '%';
 			$('#timeLeft').textContent = fmtT(vs.t) + ' / ' + fmtT(vs.d) + ' · осталось ' + fmtT(vs.d - vs.t);
 
-			// Отправляем команду на второй экран
-			api.out({ type: 'seek', time: time });
+			sendSeek(time);
 		};
 
-		// Клик или зажатие мыши на полосе
 		progressBar.addEventListener('mousedown', (e) => {
 			if (!vs.d) return;
 			isDragging = true;
 			seekToEvent(e);
 		});
 
-		// Движение мыши (если зажали кнопку)
 		window.addEventListener('mousemove', (e) => {
 			if (isDragging) seekToEvent(e);
 		});
 
-		// Отпустили кнопку мыши
 		window.addEventListener('mouseup', () => {
+			if (!isDragging) return;
 			isDragging = false;
+			if (seekTimer) { clearTimeout(seekTimer); seekTimer = null; }
+			if (vs.d) api.out({ type: 'seek', time: vs.t });
 		});
 	}
 
@@ -909,7 +960,18 @@
 	q.addEventListener('drop', e => {
 		if (!dragId) return; e.preventDefault(); e.stopPropagation();
 		const r = e.target.closest('.item');
-		if (r && r.dataset.id !== dragId) { const [m] = items.splice(idx(dragId), 1); items.splice(idx(r.dataset.id), 0, m); persist(); renderQueue(); updateNow(true); }
+		if (r && r.dataset.id !== dragId) {
+			const [m] = items.splice(idx(dragId), 1);
+			items.splice(idx(r.dataset.id), 0, m);
+			if (queueSort !== 'manual') {
+				queueSort = 'manual';
+				localStorage.setItem('queueSortMode', 'manual');
+				const qsSel = $('#queueSort');
+				if (qsSel) qsSel.value = 'manual';
+				notice('Ручной порядок', 'ok');
+			}
+			persist(); renderQueue(); updateNow(true);
+		}
 		dragId = null;
 	});
 	q.addEventListener('dragend', () => { dragId = null; });
@@ -932,7 +994,34 @@
 		const saved = await api.loadQueue();
 		items = saved.items || [];
 		selId = saved.curId && idx(saved.curId) >= 0 ? saved.curId : (items[0] && items[0].id) || null;
+
+		if (queueSort !== 'manual') {
+			sortQueue();
+			lastQueueIndex = -1;
+			persist();
+		}
+
 		renderQueue(); renderHints(); updateOut(); updateNow();
+
+		const qsSel = $('#queueSort');
+		if (qsSel) {
+			qsSel.value = queueSort;
+			qsSel.onchange = () => {
+				queueSort = qsSel.value;
+				localStorage.setItem('queueSortMode', queueSort);
+				if (queueSort !== 'manual') {
+					sortQueue();
+					lastQueueIndex = -1;
+					persist();
+					renderQueue();
+					if (curId) preloadAround(idx(curId));
+					updateNow(true);
+					notice('Очередь отсортирована', 'ok');
+				} else {
+					notice('Ручной порядок', 'ok');
+				}
+			};
+		}
 		api.out({ type: 'opts', opts: outOpts() });
 		api.out({ type: 'black', on: true });
 		if (items.some(i => i.missing)) notice('Часть файлов из прошлой сессии недоступна — они помечены красным', 'bad');
