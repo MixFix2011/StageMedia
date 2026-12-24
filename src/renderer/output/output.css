@@ -45,21 +45,14 @@ body {
 #black {
 	position: fixed;
 	inset: 0;
-	background: #000;
-	z-index: 100000;
+	background-color: #000;
+	background-size: contain;
+	background-position: center;
+	background-repeat: no-repeat;
 	display: block;
-}
-
-#black {
-	position: fixed;
-	inset: 0;
-	background: #000;
 	z-index: 100000;
 	opacity: 1;
-	/* Изначально видим (черный экран) */
 	pointer-events: none;
-	transition: opacity 0.3s ease;
-	/* Плавное появление/исчезновение */
 }
 
 #name {

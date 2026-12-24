@@ -14,7 +14,10 @@
 		loopVideo: false,
 		showName: false,
 		videoFadeMs: 1500,
-		videoAudioFadeMs: 1500
+		videoAudioFadeMs: 1500,
+		bgType: 'color',
+		bgColor: '#000000',
+		bgImage: ''
 	};
 
 	let current = null;
@@ -149,16 +152,40 @@
 		v.onerror = () => emit({ type: 'error', id: item.id, message: mediaErr(v.error) });
 	}
 
-	function setBlack(on, resume = true) {
-		if (on === blackOn) return;
-		blackOn = on;
-		blackEl.style.display = on ? 'block' : 'none';
-		if (current && current.kind === 'video') {
-			if (on) { current.resume = !current.el.paused; current.el.pause(); }
-			else if (resume && current.resume) current.el.play().catch(() => { });
+	function applyBg() {
+		if (!blackEl) return;
+		if (opts.bgType === 'image' && opts.bgImage) {
+			blackEl.style.backgroundColor = '#000';
+			blackEl.style.backgroundImage = `url("${opts.bgImage}")`;
+			blackEl.style.backgroundSize = 'contain';
+			blackEl.style.backgroundPosition = 'center';
+			blackEl.style.backgroundRepeat = 'no-repeat';
+		} else {
+			blackEl.style.backgroundImage = 'none';
+			blackEl.style.backgroundColor = opts.bgColor || '#000';
 		}
+	}
+
+	function setBlack(on, resume = true) {
+		const changed = on !== blackOn;
+		blackOn = on;
+
+		const ms = Math.max(0, Number(opts.fadeMs) || 0);
+		blackEl.style.display = 'block';
+		blackEl.style.transition = ms > 0 ? `opacity ${ms}ms ease` : 'none';
+		blackEl.style.opacity = on ? '1' : '0';
+
+		if (changed && current && current.kind === 'video') {
+			if (on) {
+				current.resume = !current.el.paused;
+				current.el.pause();
+			} else if (resume && current.resume) {
+				current.el.play().catch(() => { });
+			}
+		}
+
 		updateName();
-		emit({ type: 'black', on });
+		if (changed) emit({ type: 'black', on });
 	}
 
 	function seek(t) {
@@ -195,14 +222,15 @@
 			if (my !== seq) return false;
 		}
 
+		// Тот же элемент уже на экране — просто перезапуск
 		if (current && current.el === el) {
+			current.layer.style.transition = 'none';
+			current.layer.style.opacity = 1;
 			setBlack(false, false);
 			if (item.kind === 'video') {
 				el._fadingPic = false;
 				el._fadingAudio = false;
 				el._fadingOut = false;
-				current.layer.style.transition = 'none';
-				current.layer.style.opacity = 1;
 				const aFin = fadeOKFor(el, opts.videoAudioFadeMs);
 				el._g = aFin ? 0 : 1;
 				applyAudio(el);
@@ -255,14 +283,21 @@
 			resume: false
 		};
 
-		setBlack(false, false);
+		const inMs = opts.fadeMs;
 
-		const picFin = item.kind === 'video' && wasBlack && fadeOKFor(el, opts.videoFadeMs);
-		const inMs = picFin ? opts.videoFadeMs : opts.fadeMs;
-
-		layer.getBoundingClientRect();
-		layer.style.transition = inMs > 0 ? `opacity ${inMs}ms ease` : 'none';
-		layer.style.opacity = 1;
+		if (wasBlack) {
+			// Фон уже виден сверху (#black). Новый слой кладём сразу непрозрачным,
+			// а растворяем сам фон — получится чистый кроссфейд фон → файл за fadeMs.
+			layer.style.transition = 'none';
+			layer.style.opacity = 1;
+			setBlack(false, false);
+		} else {
+			// Переход между двумя файлами — кроссфейд слоёв за fadeMs
+			layer.getBoundingClientRect();
+			layer.style.transition = inMs > 0 ? `opacity ${inMs}ms ease` : 'none';
+			layer.style.opacity = 1;
+			setBlack(false, false);
+		}
 
 		if (audioFin) ramp(el, 1, opts.videoAudioFadeMs);
 		if (prev && prev.kind === 'video') ramp(prev.el, 0, opts.fadeMs);
@@ -308,6 +343,7 @@
 
 	function applyOpts(o) {
 		opts = { ...opts, ...o };
+		applyBg();
 		if (current) {
 			current.layer.className = 'layer fit-' + opts.fit;
 			if (current.kind === 'video') applyAudio(current.el);
@@ -318,6 +354,11 @@
 	window.out.onCmd(m => {
 		switch (m.type) {
 			case 'show': show(m.item, m.opts); break;
+			case 'setVolume':
+				if (m.volume !== undefined) opts.volume = Math.min(1, Math.max(0, Number(m.volume) || 0));
+				if (m.muted !== undefined) opts.muted = !!m.muted;
+				if (current && current.kind === 'video') applyAudio(current.el);
+				break;
 			case 'preload':
 				(m.items || []).forEach(it => prepare(it).ready.catch(() => { }));
 				keepOnly(new Set((m.items || []).map(i => i.id)));
@@ -335,5 +376,8 @@
 		}
 	});
 
+	applyBg();
+	blackEl.style.display = 'block';
+	blackEl.style.opacity = blackOn ? '1' : '0';
 	emit({ type: 'ready' });
 })();

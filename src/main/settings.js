@@ -34,7 +34,8 @@ const DEFAULTS = {
 		fullscreen: 'KeyF', settings: 'KeyS', show: 'Enter', panic: 'Backspace'
 	},
 	confirmClose: true,
-	previewPlayVideo: false // По умолчанию видео в превью ВЫКЛЮЧЕНО
+	previewPlayVideo: false, // По умолчанию видео в превью ВЫКЛЮЧЕНО
+	afterVideo: 'bg',
 };
 
 let data = structuredClone(DEFAULTS);

@@ -34,10 +34,11 @@
 			<div id="progressWrap">
 				<div id="progress"><i id="bar"></i></div><span id="timeLeft"></span>
 			</div>
-			<div id="volumeWrap" style="display: flex; gap: 10px; align-items: center; color: #8b93a3; margin-bottom: 5px;">
-				<span id="volIcon" style="font-size: 20px;">🔊</span>
-				<input type="range" id="volRange" min="0" max="100" style="flex: 1; cursor: pointer;">
-				<span id="volText" style="min-width: 45px; text-align: right; font-variant-numeric: tabular-nums;">100%</span>
+			<div id="volumeWrap">
+				<button id="volIcon" type="button" title="Выключить/включить звук">🔊</button>
+				<input type="range" id="volRange" min="0" max="100" step="1" aria-label="Громкость"
+					style="flex: 1; min-width: 0;">
+				<span id="volText" title="Двойной клик по ползунку — сброс на 100%">100%</span>
 			</div>
 			<div id="notice" class="notice hidden"></div>
 			<div class="bigbtns">
@@ -66,15 +67,19 @@
 					<input type="text" id="expSearch" placeholder="Поиск в папке..."
 						style="flex:1; min-width:100px; background:var(--panel2); border:1px solid var(--line); color:white; border-radius:8px; padding:0 10px;">
 					<input id="search" type="search" placeholder="Поиск по очереди…">
-					<select id="queueSort" title="Порядок файлов в очереди">
-						<option value="manual">Вручную</option>
-						<option value="explorer">Как в Проводнике</option>
-						<option value="name-desc">Имя ↓</option>
-						<option value="type-asc">Тип ↑</option>
-						<option value="type-desc">Тип ↓</option>
-						<option value="size-asc">Размер ↑</option>
-						<option value="size-desc">Размер ↓</option>
-					</select>
+					<div class="sort-wrap" id="sortWrap">
+						<button id="btnQueueSort" class="sort-btn" type="button" title="Сортировать">
+							<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+								<path d="M5 13V3M5 3L2.5 5.5M5 3l2.5 2.5" stroke="currentColor" stroke-width="1.5"
+									stroke-linecap="round" stroke-linejoin="round" />
+								<path d="M11 3v10M11 13l-2.5-2.5M11 13l2.5-2.5" stroke="#3b82f6" stroke-width="1.5"
+									stroke-linecap="round" stroke-linejoin="round" />
+							</svg>
+							<span>Сортировать</span>
+							<span class="caret">▾</span>
+						</button>
+						<div id="queueSortMenu" class="explorer-menu"></div>
+					</div>
 					<button id="btnClear">Очистить</button>
 				</div>
 				<div id="queue" class="list"></div>

@@ -24,7 +24,7 @@
 		['previewPlayVideo', 'check', 'Проигрывать видео в превью (нагрузка на ПК)'],
 		['autoAdvance', 'check', 'Автопереход (слайд-шоу)'],
 		['imageDuration', 'range', 'Время показа фото, сек', 1, 120, 1],
-		['advanceAfterVideo', 'check', 'После окончания видео переходить дальше'],
+		['afterVideo', 'select', 'После окончания видео', [['bg', 'Показать фон'], ['next', 'Следующий файл'], ['prev', 'Предыдущий файл']]],
 		['loopQueue', 'check', 'Зациклить очередь'],
 		['onError', 'select', 'При ошибке файла', [['skip', 'Пропустить, показать следующий'], ['stay', 'Оставить прежний кадр'], ['black', 'Чёрный экран']]],
 		['h', 'Защита'],
@@ -43,22 +43,102 @@
 	let S = {}, items = [], curId = null, selId = null, blackOn = true, outInfo = null;
 	let autoTimer = null, autoPaused = false, lastGoodId = null, errStreak = 0, lastDir = 1;
 	let vs = { t: 0, d: 0, paused: true }, rebinding = null, previewFor = null;
-	let queueSort = localStorage.getItem('queueSortMode') || 'manual';
 	const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
+	const qSort = {
+		field: localStorage.getItem('qSortField') || 'name',
+		dir: localStorage.getItem('qSortDir') || 'asc',
+		group: localStorage.getItem('qSortGroup') || 'dir'
+	};
 	let modalEl = null, confirmOpen = false, noticeT = null, dragId = null;
 	const thumbs = new Map();
+	let volDragging = false;
+	let volPersistTimer = null;
+
 	function updateVolumeUI() {
 		const vr = $('#volRange');
+		const txt = $('#volText');
+		const icon = $('#volIcon');
 		if (!vr) return;
 
-		// Если значение сломалось (NaN, null или пусто), ставим 100 по умолчанию
 		let vol = Number(S.volume);
-		if (isNaN(vol) || vol < 0 || vol > 100) vol = 100;
-		S.volume = vol; // Исправляем настройки в памяти
+		if (isNaN(vol)) vol = 100;
+		vol = Math.max(0, Math.min(100, Math.round(vol)));
+		S.volume = vol;
 
 		vr.value = vol;
-		$('#volText').textContent = vol + '%';
-		$('#volIcon').textContent = vol === 0 ? '🔇' : (vol < 50 ? '🔉' : '🔊');
+		vr.style.setProperty('--vol', vol + '%');
+		vr.classList.toggle('muted', !!S.muted || vol === 0);
+
+		if (txt) {
+			txt.textContent = S.muted ? 'Выкл' : (vol === 0 ? '0%' : vol + '%');
+			txt.classList.toggle('muted', !!S.muted || vol === 0);
+		}
+		if (icon) {
+			icon.textContent = (S.muted || vol === 0) ? '🔇' : (vol < 50 ? '🔉' : '🔊');
+			icon.title = S.muted ? 'Включить звук' : 'Выключить звук';
+			icon.setAttribute('aria-pressed', String(!!S.muted));
+		}
+	}
+
+	function sendVolumeLive(vol, persist) {
+		let v = Math.round(Number(vol));
+		if (isNaN(v)) v = 100;
+		v = Math.max(0, Math.min(100, v));
+		S.volume = v;
+		updateVolumeUI();
+		api.out({ type: 'setVolume', volume: v / 100, muted: S.muted });
+
+		if (persist) {
+			clearTimeout(volPersistTimer);
+			volPersistTimer = setTimeout(async () => {
+				applySettings(await api.setSettings({ volume: S.volume }));
+			}, 120);
+		}
+	}
+
+	function setupVolumeControls() {
+		const vr = $('#volRange');
+		if (!vr) return;
+		vr.step = 1;
+
+		vr.addEventListener('mousedown', () => { volDragging = true; });
+		window.addEventListener('mouseup', () => { volDragging = false; });
+
+		vr.oninput = (e) => {
+			sendVolumeLive(e.target.value, false);
+		};
+
+		vr.onchange = async (e) => {
+			volDragging = false;
+			clearTimeout(volPersistTimer);
+			applySettings(await api.setSettings({ volume: Number(e.target.value) }));
+		};
+
+		// Колесо мыши: ±2% (Shift — ±1%)
+		vr.addEventListener('wheel', (e) => {
+			e.preventDefault();
+			const step = e.shiftKey ? 1 : 2;
+			const dir = e.deltaY < 0 ? 1 : -1;
+			sendVolumeLive((Number(vr.value) || 0) + dir * step, true);
+		}, { passive: false });
+
+		// Двойной клик — сброс на 100%
+		vr.addEventListener('dblclick', () => {
+			sendVolumeLive(100, true);
+		});
+
+		// Клик по иконке — mute / unmute
+		const icon = $('#volIcon');
+		if (icon) {
+			icon.addEventListener('click', async () => {
+				const nextMuted = !S.muted;
+				applySettings(await api.setSettings({ muted: nextMuted }));
+				api.out({ type: 'setVolume', volume: S.volume / 100, muted: S.muted });
+				notice(nextMuted ? 'Звук выключен' : 'Звук включён');
+			});
+		}
+
+		updateVolumeUI();
 	}
 	const preloadedIds = new Set(); // Здесь храним ID готовых файлов
 
@@ -82,7 +162,10 @@
 		loopVideo: S.loopVideo,
 		showName: S.showName,
 		videoFadeMs: S.videoFadeMs,
-		videoAudioFadeMs: S.videoAudioFadeMs
+		videoAudioFadeMs: S.videoAudioFadeMs,
+		bgType: S.bgType,
+		bgColor: S.bgColor,
+		bgImage: S.bgImage
 	});
 	const persist = () => api.saveQueue({ items: items.map(({ error, ...r }) => r), curId: curId || selId });
 	const getThumb = (it, size) => { const k = it.id + size; if (!thumbs.has(k)) thumbs.set(k, api.thumb(it.path, size).catch(() => null)); return thumbs.get(k); };
@@ -133,82 +216,148 @@
 		if (u) en.target.querySelector('img').src = u;
 	}), { root: $('#queue'), rootMargin: '300px' });
 
-	function sortQueue() {
-		if (queueSort === 'manual') return;
-
-		const desc = queueSort.endsWith('-desc');
-		const cmpName = (a, b) => collator.compare(a.name || '', b.name || '');
-		const cmpDir = (a, b) => collator.compare(a.dir || '', b.dir || '');
-		const extOf = it => {
-			if (it.ext) return String(it.ext).toLowerCase();
-			const m = String(it.name || '').match(/\.[^.]+$/);
-			return m ? m[0].toLowerCase() : '';
-		};
-		const cmpType = (a, b) => collator.compare(extOf(a), extOf(b)) || cmpName(a, b);
-		const cmpSize = (a, b) => (a.size || 0) - (b.size || 0);
-
-		let cmpFile;
-		switch (queueSort) {
-			case 'name-desc': cmpFile = (a, b) => cmpName(b, a); break;
-			case 'type-asc': cmpFile = cmpType; break;
-			case 'type-desc': cmpFile = (a, b) => cmpType(b, a); break;
-			case 'size-asc': cmpFile = cmpSize; break;
-			case 'size-desc': cmpFile = (a, b) => cmpSize(b, a); break;
-			case 'explorer':
-			default: cmpFile = cmpName; break;
-		}
-
-		const cmpDirFinal = desc ? (a, b) => cmpDir(b, a) : cmpDir;
-		items.sort((a, b) => cmpDirFinal(a, b) || cmpFile(a, b));
+	function extOf(it) {
+		if (it.ext) return String(it.ext).toLowerCase();
+		const m = String(it.name || '').match(/\.[^.]+$/);
+		return m ? m[0].toLowerCase() : '';
 	}
 
-	function applyQueueSort() {
-		if (queueSort === 'manual') return;
-		sortQueue();
+	function itemSortValue(it, field) {
+		switch (field) {
+			case 'mtime': return Number(it.mtimeMs || it.mtime || 0);
+			case 'ctime': return Number(it.ctimeMs || it.birthtimeMs || it.ctime || 0);
+			case 'size': return Number(it.size || 0);
+			case 'type': return extOf(it);
+			case 'author': return String(it.author || '');
+			case 'category': return String(it.category || '');
+			case 'tag': return String(it.tag || '');
+			case 'title': return String(it.title || it.name || '');
+			default: return String(it.name || '');
+		}
+	}
+
+	function compareItems(a, b, field, dir) {
+		const cmpName = () => collator.compare(a.name || '', b.name || '');
+
+		let r = 0;
+		if (field === 'name') {
+			r = cmpName();
+		} else if (field === 'type') {
+			r = collator.compare(extOf(a), extOf(b)) || cmpName();
+		} else if (field === 'size' || field === 'mtime' || field === 'ctime') {
+			r = itemSortValue(a, field) - itemSortValue(b, field) || cmpName();
+		} else {
+			r = collator.compare(itemSortValue(a, field), itemSortValue(b, field)) || cmpName();
+		}
+
+		return dir === 'desc' ? -r : r;
+	}
+
+	function groupKeyOf(it, group) {
+		switch (group) {
+			case 'dir': return it.dir || 'Разное';
+			case 'name': {
+				const ch = String(it.name || '').trim().charAt(0).toUpperCase();
+				return /[A-ZА-ЯЁ0-9]/.test(ch) ? ch : '#';
+			}
+			case 'type': return (extOf(it).replace('.', '') || it.kind || 'Другое').toUpperCase();
+			case 'size': {
+				const s = Number(it.size || 0);
+				if (!s) return 'Без размера';
+				if (s < 10e6) return 'До 10 МБ';
+				if (s < 100e6) return '10–100 МБ';
+				if (s < 1e9) return '100 МБ – 1 ГБ';
+				return 'Больше 1 ГБ';
+			}
+			case 'mtime':
+			case 'ctime': {
+				const v = itemSortValue(it, group);
+				if (!v) return 'Без даты';
+				const d = new Date(v);
+				const now = new Date();
+				const sameDay = d.toDateString() === now.toDateString();
+				const yest = new Date(now); yest.setDate(now.getDate() - 1);
+				if (sameDay) return 'Сегодня';
+				if (d.toDateString() === yest.toDateString()) return 'Вчера';
+				return d.toLocaleDateString('ru-RU');
+			}
+			case 'author': return it.author || 'Без автора';
+			case 'category': return it.category || 'Без категории';
+			case 'tag': return it.tag || 'Без тега';
+			case 'title': return it.title || it.name || 'Без названия';
+			default: return '';
+		}
+	}
+
+	function sortQueue() {
+		if (qSort.field === 'manual') return;
+
+		items.sort((a, b) => {
+			if (qSort.group !== 'none') {
+				const ga = groupKeyOf(a, qSort.group);
+				const gb = groupKeyOf(b, qSort.group);
+				const gr = collator.compare(ga, gb);
+				if (gr !== 0) return gr;
+			}
+			return compareItems(a, b, qSort.field, qSort.dir);
+		});
 		lastQueueIndex = -1;
 	}
 
+	function applyQueueSort() {
+		if (qSort.field === 'manual') return;
+		sortQueue();
+	}
+
 	function renderQueue() {
-		const q = $('#queue'); q.className = 'list'; q.replaceChildren();
+		const q = $('#queue');
+		q.className = 'list';
+		q.replaceChildren();
 		const frag = document.createDocumentFragment();
 
 		const groups = new Map();
 		items.forEach((it, i) => {
-			const dir = it.dir || 'Разное';
+			const dir = qSort.group === 'none' ? '' : groupKeyOf(it, qSort.group);
 			if (!groups.has(dir)) groups.set(dir, []);
 			groups.get(dir).push({ item: it, index: i });
 		});
 
-		groups.forEach((groupItems, dirPath) => {
-			const isCollapsed = collapsedDirs.has(dirPath);
+		const groupEntries = [...groups.entries()].sort((a, b) => collator.compare(a[0], b[0]));
 
-			const header = document.createElement('div');
-			header.className = 'folder-header';
-			const folderName = dirPath.split(/[/\\]/).pop() || dirPath;
+		groupEntries.forEach(([dirPath, groupItems]) => {
+			const noHeader = qSort.group === 'none';
+			const isCollapsed = !noHeader && collapsedDirs.has(dirPath);
 
-			// Запоминаем иконку, чтобы менять её при клике
-			header.innerHTML = '<span class="folder-icon" style="margin-right:8px;">' + (isCollapsed ? '📁' : '📂') + '</span>' +
-				'<b>' + esc(folderName) + '</b>' +
-				'<span style="margin-left:auto; color:#8b93a3; font-size:12px;">' + groupItems.length + ' файлов</span>';
-			header.title = dirPath;
+			let header = null;
+			if (!noHeader) {
+				header = document.createElement('div');
+				header.className = 'folder-header';
+				const folderName = qSort.group === 'dir'
+					? (dirPath.split(/[/\\]/).pop() || dirPath)
+					: dirPath;
 
-			// Создаем обертку для контента (для анимации)
+				header.innerHTML = '<span class="folder-icon" style="margin-right:8px;">' +
+					(isCollapsed ? '📁' : '📂') + '</span>' +
+					'<b>' + esc(folderName) + '</b>' +
+					'<span style="margin-left:auto; color:#8b93a3; font-size:12px;">' +
+					groupItems.length + ' файлов</span>';
+				header.title = dirPath;
+			}
+
 			const contentWrapper = document.createElement('div');
 			contentWrapper.className = 'folder-content' + (isCollapsed ? ' collapsed' : '');
 
 			const inner = document.createElement('div');
 			inner.className = 'folder-inner';
 
-			// Наполняем внутренний контейнер файлами
 			groupItems.forEach(({ item: it, index: i }) => {
 				const row = document.createElement('div');
 				row.className = 'item';
 				row.dataset.id = it.id;
 				row.draggable = true;
 
-				// Логика выделения (Ctrl и Shift)
 				row.onmousedown = (e) => {
-					if (e.detail === 2) return; // Игнорируем двойной клик
+					if (e.detail === 2) return;
 
 					const isCtrl = e.ctrlKey || e.metaKey;
 					const isShift = e.shiftKey;
@@ -230,9 +379,8 @@
 						lastQueueIndex = i;
 					}
 
-					// Обновляем визуальное выделение
-					const q = $('#queue');
-					q.querySelectorAll('.item').forEach(r => {
+					const qEl = $('#queue');
+					qEl.querySelectorAll('.item').forEach(r => {
 						r.classList.toggle('selected', selectedQueueIds.has(r.dataset.id));
 					});
 
@@ -252,19 +400,17 @@
 
 			contentWrapper.append(inner);
 
-			// Обработчик клика по папке (БЕЗ перерисовки всего списка!)
-			header.onclick = () => {
-				const isNowCollapsed = contentWrapper.classList.toggle('collapsed');
-				header.querySelector('.folder-icon').textContent = isNowCollapsed ? '📁' : '📂';
+			if (header) {
+				header.onclick = () => {
+					const isNowCollapsed = contentWrapper.classList.toggle('collapsed');
+					header.querySelector('.folder-icon').textContent = isNowCollapsed ? '📁' : '📂';
 
-				if (isNowCollapsed) {
-					collapsedDirs.add(dirPath);
-				} else {
-					collapsedDirs.delete(dirPath);
-				}
-			};
+					if (isNowCollapsed) collapsedDirs.add(dirPath);
+					else collapsedDirs.delete(dirPath);
+				};
+				frag.append(header);
+			}
 
-			frag.append(header);
 			frag.append(contentWrapper);
 		});
 
@@ -448,11 +594,26 @@
 					}
 				}
 				break;
-			case 'ended':
+			case 'ended': {
 				if (ev.id !== curId) break;
-				if (S.autoAdvance && S.advanceAfterVideo && !blackOn) step(1, curId);
-				else notice('Видео завершено');
+
+				const mode = S.afterVideo || 'bg';
+
+				if (mode === 'next' && !blackOn) {
+					const nx = neighbor(curId, 1);
+					if (nx) { showItem(nx.id, { dir: 1 }); break; }
+				}
+
+				if (mode === 'prev' && !blackOn) {
+					const pv = neighbor(curId, -1);
+					if (pv) { showItem(pv.id, { dir: -1 }); break; }
+				}
+
+				// фон (или следующего/предыдущего нет)
+				blackout();
+				notice('Видео завершено');
 				break;
+			}
 			case 'error':
 				const it = byId(ev.id);
 				if (it) onItemError(it, ev.message);
@@ -588,10 +749,7 @@
 		updateNow(true);
 		mark();
 
-		const vr = $('#volRange');
-		if (vr && document.activeElement !== vr) {
-			updateVolumeUI();
-		}
+		if (!volDragging) updateVolumeUI();
 	};
 
 	function openSettings() { buildSettings(); openModal('#settingsModal'); }
@@ -963,11 +1121,9 @@
 		if (r && r.dataset.id !== dragId) {
 			const [m] = items.splice(idx(dragId), 1);
 			items.splice(idx(r.dataset.id), 0, m);
-			if (queueSort !== 'manual') {
-				queueSort = 'manual';
-				localStorage.setItem('queueSortMode', 'manual');
-				const qsSel = $('#queueSort');
-				if (qsSel) qsSel.value = 'manual';
+			if (qSort.field !== 'manual') {
+				qSort.field = 'manual';
+				localStorage.setItem('qSortField', 'manual');
 				notice('Ручной порядок', 'ok');
 			}
 			persist(); renderQueue(); updateNow(true);
@@ -988,65 +1144,186 @@
 	});
 
 	// ---------- старт ----------
+	function setupQueueSortMenu() {
+		const btn = $('#btnQueueSort');
+		const menu = $('#queueSortMenu');
+		if (!btn || !menu) return;
+
+		const MORE_FIELDS = [
+			['size', 'Размер'],
+			['ctime', 'Дата создания'],
+			['author', 'Авторы'],
+			['category', 'Категории'],
+			['tag', 'Теги']
+		];
+
+		const GROUP_FIELDS = [
+			['dir', 'Папка'],
+			['name', 'Имя'],
+			['mtime', 'Дата изменения'],
+			['type', 'Тип'],
+			['size', 'Размер'],
+			['ctime', 'Дата создания'],
+			['author', 'Авторы'],
+			['category', 'Категории'],
+			['tag', 'Теги'],
+			['title', 'Название'],
+			['none', '(Нет)']
+		];
+
+		function positionSubmenu(item) {
+			const sub = item.querySelector('.explorer-submenu');
+			if (!sub) return;
+
+			sub.style.left = '100%';
+			sub.style.right = 'auto';
+			sub.style.top = '-4px';
+			sub.style.bottom = 'auto';
+
+			const rect = item.getBoundingClientRect();
+			const subWidth = 220;
+
+			// Если справа не хватает места — открываем влево
+			if (rect.right + subWidth > window.innerWidth - 8) {
+				sub.style.left = 'auto';
+				sub.style.right = '100%';
+			}
+
+			// Если упирается в нижнюю границу окна — поднимаем вверх
+			const subRect = sub.getBoundingClientRect();
+			if (subRect.bottom > window.innerHeight - 8) {
+				sub.style.top = 'auto';
+				sub.style.bottom = '0';
+			}
+		}
+
+		function makeItem(label, active, onClick, submenuHtml, hasSub) {
+			const el = document.createElement('div');
+			el.className = 'explorer-item' + (hasSub ? ' has-sub' : '');
+			el.innerHTML =
+				'<span class="explorer-dot">' + (active ? '•' : '') + '</span>' +
+				'<span>' + esc(label) + '</span>' +
+				(hasSub ? '<span class="explorer-arrow">›</span>' : '') +
+				(submenuHtml || '');
+			if (onClick) el.addEventListener('click', (e) => {
+				e.stopPropagation();
+				onClick();
+			});
+			if (hasSub) {
+				el.addEventListener('mouseenter', () => positionSubmenu(el));
+			}
+			return el;
+		}
+
+		function build() {
+			menu.replaceChildren();
+
+			const sep = () => {
+				const s = document.createElement('div');
+				s.className = 'explorer-sep';
+				return s;
+			};
+
+			// Дополнительно submenu
+			const moreSub = document.createElement('div');
+			moreSub.className = 'explorer-submenu';
+			MORE_FIELDS.forEach(([f, label]) => {
+				moreSub.append(makeItem(label, qSort.field === f, () => selectField(f)));
+			});
+
+			menu.append(makeItem('Имя', qSort.field === 'name', () => selectField('name')));
+			menu.append(makeItem('Дата изменения', qSort.field === 'mtime', () => selectField('mtime')));
+			menu.append(makeItem('Тип', qSort.field === 'type', () => selectField('type')));
+			menu.append(makeItem('Дополнительно', false, null, '', true));
+			menu.lastChild.append(moreSub);
+
+			menu.append(sep());
+
+			menu.append(makeItem('По возрастанию', qSort.dir === 'asc' && qSort.field !== 'manual', () => selectDir('asc')));
+			menu.append(makeItem('По убыванию', qSort.dir === 'desc' && qSort.field !== 'manual', () => selectDir('desc')));
+
+			menu.append(sep());
+
+			// Группировать submenu
+			const grpSub = document.createElement('div');
+			grpSub.className = 'explorer-submenu';
+			GROUP_FIELDS.forEach(([g, label]) => {
+				grpSub.append(makeItem(label, qSort.group === g, () => selectGroup(g)));
+			});
+			menu.append(makeItem('Группировать', false, null, '', true));
+			menu.lastChild.append(grpSub);
+
+			menu.append(sep());
+			menu.append(makeItem('Вручную', qSort.field === 'manual', () => selectField('manual')));
+		}
+
+		function applyChange(msg) {
+			localStorage.setItem('qSortField', qSort.field);
+			localStorage.setItem('qSortDir', qSort.dir);
+			localStorage.setItem('qSortGroup', qSort.group);
+			if (qSort.field !== 'manual') sortQueue();
+			persist();
+			renderQueue();
+			if (curId) preloadAround(idx(curId));
+			updateNow(true);
+			if (msg) notice(msg, 'ok');
+		}
+
+		function selectField(f) {
+			qSort.field = f;
+			closeMenu();
+			applyChange(f === 'manual' ? 'Ручной порядок' : 'Очередь отсортирована');
+		}
+
+		function selectDir(d) {
+			qSort.dir = d;
+			if (qSort.field === 'manual') qSort.field = 'name';
+			closeMenu();
+			applyChange('Направление сортировки изменено');
+		}
+
+		function selectGroup(g) {
+			qSort.group = g;
+			closeMenu();
+			applyChange('Группировка изменена');
+		}
+
+		function closeMenu() { menu.classList.remove('open'); }
+
+		btn.addEventListener('click', (e) => {
+			e.stopPropagation();
+			if (menu.classList.contains('open')) return closeMenu();
+			build();
+			menu.classList.add('open');
+		});
+
+		document.addEventListener('click', (e) => {
+			if (!menu.classList.contains('open')) return;
+			if (e.target.closest('#sortWrap')) return;
+			closeMenu();
+		});
+	}
 	(async function init() {
 		S = await api.getSettings();
+		if (!S.afterVideo) S.afterVideo = 'bg';
 		outInfo = await api.getDisplays();
 		const saved = await api.loadQueue();
 		items = saved.items || [];
 		selId = saved.curId && idx(saved.curId) >= 0 ? saved.curId : (items[0] && items[0].id) || null;
 
-		if (queueSort !== 'manual') {
+		if (qSort.field !== 'manual') {
 			sortQueue();
 			lastQueueIndex = -1;
 			persist();
 		}
 
+		setupQueueSortMenu();
 		renderQueue(); renderHints(); updateOut(); updateNow();
-
-		const qsSel = $('#queueSort');
-		if (qsSel) {
-			qsSel.value = queueSort;
-			qsSel.onchange = () => {
-				queueSort = qsSel.value;
-				localStorage.setItem('queueSortMode', queueSort);
-				if (queueSort !== 'manual') {
-					sortQueue();
-					lastQueueIndex = -1;
-					persist();
-					renderQueue();
-					if (curId) preloadAround(idx(curId));
-					updateNow(true);
-					notice('Очередь отсортирована', 'ok');
-				} else {
-					notice('Ручной порядок', 'ok');
-				}
-			};
-		}
 		api.out({ type: 'opts', opts: outOpts() });
 		api.out({ type: 'black', on: true });
 		if (items.some(i => i.missing)) notice('Часть файлов из прошлой сессии недоступна — они помечены красным', 'bad');
-		// Обработка ползунка громкости
-		$('#volRange').oninput = (e) => {
-			S.volume = Number(e.target.value);
-			$('#volText').textContent = S.volume + '%';
-			$('#volIcon').textContent = S.volume === 0 ? '🔇' : (S.volume < 50 ? '🔉' : '🔊');
-
-			// ОТПРАВЛЯЕМ БЫСТРУЮ КОМАНДУ (без перерисовки всего интерфейса)
-			api.out({ type: 'setVolume', volume: S.volume / 100, muted: S.muted });
-		};
-
-		$('#volRange').onchange = async (e) => {
-			// СОХРАНЯЕМ НА ДИСК только тогда, когда отпустили мышку
-			applySettings(await api.setSettings({ volume: Number(e.target.value) }));
-		};
-
-		$('#volRange').onchange = async (e) => {
-			// Сохраняем громкость в настройки, чтобы она не сбрасывалась при перезапуске
-			applySettings(await api.setSettings({ volume: Number(e.target.value) }));
-		};
+		setupVolumeControls();
 	})();
-	// Синхронизируем ползунок громкости при запуске
-	updateVolumeUI();
 	// --- Логика Проводника ---
 	function updateTabs() {
 		$('#tabQueue').classList.toggle('active', !isExplorer);

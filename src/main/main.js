@@ -7,49 +7,7 @@ const log = require('./logger');
 const files = require('./files');
 const output = require('./output-window');
 
-// В самом начале файла, после других require
-const DiscordRPC = require('discord-rpc');
 
-// Ваш Application ID из Discord Developer Portal
-const clientId = '1567946693935108220';
-
-// Создаем клиент для подключения к локальному Discord
-const rpc = new DiscordRPC.Client({ transport: 'ipc' });
-
-// Регистрируем приложение (это включает кнопки "Присоединиться" и т.п.)
-DiscordRPC.register(clientId);
-
-// Функция для установки статуса
-async function setActivity() {
-	if (!rpc) return;
-
-	try {
-		await rpc.setActivity({
-			details: 'Управление медиа', // Верхняя строка статуса
-			state: 'Готов к работе',      // Нижняя строка статуса
-			startTimestamp: new Date(),   // Таймер с момента запуска
-			largeImageKey: 'logo',        // Ключ иконки (см. Шаг 4)
-			largeImageText: 'StageMedia', // Подсказка при наведении на иконку
-			instance: false,
-		});
-	} catch (error) {
-		console.error('Ошибка установки Discord Rich Presence:', error);
-	}
-}
-
-// Когда Discord будет готов, устанавливаем статус
-rpc.on('ready', () => {
-	console.log('Discord RPC подключен!');
-	setActivity();
-
-	// Discord разрешает обновлять статус не чаще раза в 15 секунд
-	setInterval(() => {
-		setActivity();
-	}, 15000);
-});
-
-// Подключаемся к Discord
-rpc.login({ clientId }).catch(console.error);
 
 // ---------- Производительность: GPU, декодирование, без троттлинга ----------
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
@@ -61,8 +19,64 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows', 'true');
 // Без этого Chromium «усыпляет» окно, перекрытое другими окнами
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
+// ---------- Discord RPC (отложенно, чтобы не тормозить старт) ----------
+let discordInited = false;
+
+function initDiscord() {
+	if (discordInited) return;
+	discordInited = true;
+
+	try {
+		const DiscordRPC = require('discord-rpc');
+		const clientId = '1567946693935108220';
+		const rpc = new DiscordRPC.Client({ transport: 'ipc' });
+		DiscordRPC.register(clientId);
+
+		const setActivity = async () => {
+			try {
+				await rpc.setActivity({
+					details: 'Управление медиа',
+					state: 'Готов к работе',
+					startTimestamp: new Date(),
+					largeImageKey: 'logo',
+					largeImageText: 'StageMedia',
+					instance: false,
+				});
+			} catch (e) { /* тихо, Discord может быть не запущен */ }
+		};
+
+		rpc.on('ready', () => {
+			setActivity();
+			setInterval(setActivity, 15000);
+		});
+
+		rpc.login({ clientId }).catch(() => { });
+	} catch (e) {
+		// discord-rpc не установлен или сломан — не мешаем приложению работать
+	}
+}
+
 process.on('uncaughtException', e => log.error('uncaughtException: ' + (e.stack || e)));
 process.on('unhandledRejection', e => log.error('unhandledRejection: ' + (e && e.stack || e)));
+
+let splash = null;
+
+function createSplash() {
+	splash = new BrowserWindow({
+		width: 420,
+		height: 220,
+		frame: false,
+		resizable: false,
+		movable: false,
+		alwaysOnTop: true,
+		skipTaskbar: true,
+		show: true,
+		backgroundColor: '#0e1014',
+		webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true }
+	});
+	splash.loadFile(path.join(__dirname, '../renderer/splash.html'));
+	splash.on('closed', () => { splash = null; });
+}
 
 let control = null, quitting = false;
 
@@ -77,7 +91,13 @@ function createControl() {
 		}
 	});
 	control.loadFile(path.join(__dirname, '../renderer/control/index.html'));
-	control.once('ready-to-show', () => control.show());
+	control.once('ready-to-show', () => {
+		if (splash && !splash.isDestroyed()) splash.destroy();
+		splash = null;
+		control.show();
+		// Discord грузим уже после появления окна, чтобы не тормозить старт
+		setTimeout(initDiscord, 800);
+	});
 	if (process.env.DEBUG) control.webContents.openDevTools({ mode: 'detach' });
 
 	// Защита от случайного закрытия: спрашиваем подтверждение в интерфейсе
@@ -94,13 +114,16 @@ function createControl() {
 const broadcastDisplays = () => control && !control.isDestroyed() && control.webContents.send('displays:changed', output.info());
 
 function start() {
-	Menu.setApplicationMenu(null);           // без меню: нет случайных Ctrl+R / F5 / DevTools
+	Menu.setApplicationMenu(null);
+
+	createSplash();          // <-- сплэш показываем максимально рано
+
 	settings.load();
 	log.onLine(l => control && !control.isDestroyed() && control.webContents.send('log:line', l));
 	log.info('Запуск приложения');
 	createControl();
 	output.init(control);
-	output.sync();                           // сразу чёрный экран на проекторе
+	output.sync();
 
 	// Подключение/отключение/смена разрешения мониторов (с задержкой: события приходят пачкой)
 	let t; const onDisp = () => {
@@ -203,7 +226,11 @@ ipcMain.handle('settings:import', async () => {
 	} catch (e) { return false; }
 });
 
-app.on('before-quit', () => { quitting = true; output.destroy(); });
+app.on('before-quit', () => {
+	quitting = true;
+	if (splash && !splash.isDestroyed()) splash.destroy();
+	output.destroy();
+});
 app.on('window-all-closed', () => app.quit());
 
 if (!app.requestSingleInstanceLock()) app.quit();           // вторая копия не запускается
